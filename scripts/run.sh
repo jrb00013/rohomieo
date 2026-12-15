@@ -5,8 +5,8 @@
 #
 # Reachability:
 #   --local   (default) same Wi‑Fi / LAN — join URL uses LAN IP, no UPnP/TURN
-#   --global  internet — UPnP when possible; otherwise outbound tunnels
-#             (cloudflared + bore) so no router port-forwards are required
+#   --global  internet — UPnP when possible; otherwise a Cloudflare tunnel
+#             (Cloudflare tunnel) so no router port-forwards are required
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -17,21 +17,25 @@ source "$ROOT/scripts/lib-upnp.sh"
 
 usage() {
   cat <<EOF
-usage: $0 [--local|--global]
+usage: $0 [--local|--global] [--force-cloudflare]
 
-  --local   LAN only (default). Join URL uses LAN IP. No UPnP / TURN.
-  --global  Internet. Tries UPnP; if the router won't open ports, starts
-            outbound tunnels (cloudflared + bore) automatically.
+  --local           LAN only (default). Join URL uses LAN IP. No UPnP / TURN.
+  --global          Internet. Tries UPnP; if the router won't open ports, uses
+                    an outbound Cloudflare tunnel automatically.
+  --force-cloudflare
+                    --global only: skip UPnP and always use a Cloudflare tunnel.
 
 Platform is auto-detected (linux / wsl / macos).
 EOF
 }
 
 MODE="local"
+FORCE_CLOUDFLARE=0
 for arg in "$@"; do
   case "$arg" in
     --local) MODE="local" ;;
     --global) MODE="global" ;;
+    --force-cloudflare) FORCE_CLOUDFLARE=1 ;;
     -h|--help) usage; exit 0 ;;
     *)
       echo "unknown argument: $arg" >&2
@@ -40,6 +44,13 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+if [[ "$FORCE_CLOUDFLARE" == "1" && "$MODE" != "global" ]]; then
+  echo "error: --force-cloudflare requires --global" >&2
+  usage >&2
+  exit 1
+fi
+export ROHOMIEO_FORCE_CLOUDFLARE="$FORCE_CLOUDFLARE"
 
 PLATFORM="$(rohomieo_detect_platform)"
 echo "==> platform: $PLATFORM · mode: $MODE"
@@ -134,6 +145,9 @@ PY
 rohomieo_try_upnp_global() {
   local lan="${1:-}"
   local ok=0
+  if [[ "${ROHOMIEO_FORCE_CLOUDFLARE:-0}" == "1" ]]; then
+    return 1
+  fi
 
   if [[ "$PLATFORM" == "wsl" && "${ROHOMIEO_SKIP_UPNP_PREP:-}" != "1" ]]; then
     echo "==> --global: Windows UPnP prep (Private + discovery + maps)"
@@ -168,14 +182,18 @@ rohomieo_try_upnp_global() {
   return $((1 - ok))
 }
 
-rohomieo_start_tunnels_and_rewrite() {
+rohomieo_start_tunnel_and_rewrite() {
   local origin="$1"
   # shellcheck disable=SC1090
   eval "$("$ROOT/scripts/start-global-tunnels.sh" "$origin")"
-  export ROHOMIEO_PUBLIC_URL ROHOMIEO_TURN_URL
+  export ROHOMIEO_PUBLIC_URL
+  # Keep TURN on the real public endpoint. Quick tunnels are TCP and cannot
+  # relay TURN UDP; rewriting TURN to the tunnel breaks media.
+  if [[ -n "${ROHOMIEO_PUBLIC_IP:-}" ]]; then
+    export ROHOMIEO_TURN_URL="turn:${ROHOMIEO_PUBLIC_IP}:3478"
+  fi
   export ROHOMIEO_REACHABILITY=tunnel
   [[ -n "${CLOUDFLARED_PID:-}" ]] && PIDS+=("$CLOUDFLARED_PID")
-  [[ -n "${BORE_PID:-}" ]] && PIDS+=("$BORE_PID")
   JOIN_URL="$(build_join_url)"
   export ROHOMIEO_JOIN_URL="$JOIN_URL"
 }
@@ -196,17 +214,22 @@ else
   ensure_turn_creds
   if [[ -n "$PUBLIC_IP" ]]; then
     export ROHOMIEO_PUBLIC_IP="$PUBLIC_IP"
-    # Placeholder invite until UPnP succeeds or tunnels rewrite these.
+    # Placeholder invite until UPnP succeeds or tunnel rewrites it.
     export ROHOMIEO_PUBLIC_URL="${SCHEME}://${PUBLIC_IP}:${PORT}"
     export ROHOMIEO_TURN_URL="turn:${PUBLIC_IP}:3478"
-    echo "==> global mode — public IP ${PUBLIC_IP} (UPnP, or tunnels if router blocks)"
+    if [[ "$FORCE_CLOUDFLARE" == "1" ]]; then
+      NEED_TUNNELS=1
+      echo "==> global mode — forcing Cloudflare tunnel (public IP ${PUBLIC_IP})"
+    else
+      echo "==> global mode — public IP ${PUBLIC_IP} (UPnP, or Cloudflare tunnel if router blocks)"
+    fi
   else
     NEED_TUNNELS=1
     LAN_IP="$(upnp_local_ip)"
     LAN_IP="${LAN_IP:-127.0.0.1}"
     export ROHOMIEO_PUBLIC_URL="${SCHEME}://${LAN_IP}:${PORT}"
     export ROHOMIEO_TURN_URL="turn:127.0.0.1:3478"
-    echo "==> global mode — no public IP detected; will use outbound tunnels"
+    echo "==> global mode — no public IP detected; will use Cloudflare tunnel (TURN needs public IP to work)"
   fi
 fi
 
@@ -306,7 +329,7 @@ if [[ "$PLATFORM" == "wsl" ]]; then
   if [[ "$MODE" == "global" ]]; then
     # Always run Windows UPnP prep on --global (saved task or one UAC).
     if ! rohomieo_try_upnp_global "${WIN_LAN:-}"; then
-      echo "==> router UPnP could not open ports — will use outbound tunnels after signaling is up"
+      echo "==> router UPnP could not open ports — will use a Cloudflare tunnel after signaling is up"
       NEED_TUNNELS=1
     else
       echo "==> UPnP OK — using public IP ${ROHOMIEO_PUBLIC_IP:-tunnel-fallback} for invite"
@@ -354,7 +377,7 @@ if [[ "$PLATFORM" == "wsl" ]]; then
 
     if [[ "$MODE" == "global" && "$NEED_TUNNELS" == "1" ]]; then
       ORIGIN="${SCHEME}://${WIN_LAN:-127.0.0.1}:${PORT}"
-      rohomieo_start_tunnels_and_rewrite "$ORIGIN"
+      rohomieo_start_tunnel_and_rewrite "$ORIGIN"
       restart_w="$(wslpath -w "$ROOT/scripts/windows/restart-host.ps1" 2>/dev/null || true)"
       if [[ -n "$restart_w" ]]; then
         echo "==> restarting Windows host with tunnel invite"
@@ -371,7 +394,7 @@ if [[ "$PLATFORM" == "wsl" ]]; then
 
     ./scripts/print-invite-qr.sh "$JOIN_URL"
     if [[ "${ROHOMIEO_REACHABILITY:-}" == "tunnel" ]]; then
-      echo "  Reachability: outbound tunnels (no router ports)."
+      echo "  Reachability: Cloudflare tunnel (no router ports)."
     fi
     echo "  Ctrl+C stops this session (and tunnels)."
     echo ""
@@ -389,7 +412,7 @@ PIDS+=($!)
 sleep 1
 if [[ "$MODE" == "global" ]]; then
   if ! rohomieo_try_upnp_global; then
-    echo "==> router UPnP could not open ports — will use outbound tunnels"
+    echo "==> router UPnP could not open ports — will use a Cloudflare tunnel"
     NEED_TUNNELS=1
   else
     echo "==> UPnP OK — using public IP ${ROHOMIEO_PUBLIC_IP:-} for invite"
@@ -415,7 +438,7 @@ sleep 2
 
 if [[ "$MODE" == "global" && "$NEED_TUNNELS" == "1" ]]; then
   ORIGIN="${SCHEME}://127.0.0.1:${PORT}"
-  rohomieo_start_tunnels_and_rewrite "$ORIGIN"
+  rohomieo_start_tunnel_and_rewrite "$ORIGIN"
   # Restart Linux host so its QR matches the tunnel invite.
   for pid in "${PIDS[@]}"; do
     if kill -0 "$pid" 2>/dev/null && tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q 'rohomieo-host\|start-host'; then
@@ -430,7 +453,7 @@ fi
 
 ./scripts/print-invite-qr.sh "$JOIN_URL"
 if [[ "${ROHOMIEO_REACHABILITY:-}" == "tunnel" ]]; then
-  echo "  Reachability: outbound tunnels (no router ports)."
+  echo "  Reachability: Cloudflare tunnel (no router ports)."
 fi
 echo "  Ctrl+C stops this session."
 echo ""
