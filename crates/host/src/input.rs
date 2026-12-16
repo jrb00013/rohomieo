@@ -40,10 +40,10 @@ impl InputInjector {
     fn handle_inner(&mut self, event: InputEvent) -> Result<()> {
         match event {
             InputEvent::Pointer { x, y, action } => {
-                let px = (x.clamp(0.0, 1.0) * (self.mouse_w.saturating_sub(1)) as f64).round()
-                    as i32;
-                let py = (y.clamp(0.0, 1.0) * (self.mouse_h.saturating_sub(1)) as f64).round()
-                    as i32;
+                let px =
+                    (x.clamp(0.0, 1.0) * (self.mouse_w.saturating_sub(1)) as f64).round() as i32;
+                let py =
+                    (y.clamp(0.0, 1.0) * (self.mouse_h.saturating_sub(1)) as f64).round() as i32;
                 self.enigo.move_mouse(px, py, Coordinate::Abs)?;
                 match action {
                     1 => self.enigo.button(Button::Left, Direction::Press)?,
