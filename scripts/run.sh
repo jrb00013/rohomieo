@@ -17,25 +17,25 @@ source "$ROOT/scripts/lib-upnp.sh"
 
 usage() {
   cat <<EOF
-usage: $0 [--local|--global] [--force-cloudflare]
+usage: $0 [--local|--global] [--cloudflare-tunnel]
 
-  --local           LAN only (default). Join URL uses LAN IP. No UPnP / TURN.
-  --global          Internet. Tries UPnP; if the router won't open ports, uses
-                    an outbound Cloudflare tunnel automatically.
-  --force-cloudflare
-                    --global only: skip UPnP and always use a Cloudflare tunnel.
+  --local            LAN only (default). Join URL uses LAN IP. No UPnP / TURN.
+  --global           Internet. Tries UPnP and uses public IP.
+  --cloudflare-tunnel
+                     --global only: opt in to Cloudflare quick tunnel fallback
+                     (or force it when UPnP is unavailable).
 
 Platform is auto-detected (linux / wsl / macos).
 EOF
 }
 
 MODE="local"
-FORCE_CLOUDFLARE=0
+USE_CLOUDFLARE_TUNNEL=0
 for arg in "$@"; do
   case "$arg" in
     --local) MODE="local" ;;
     --global) MODE="global" ;;
-    --force-cloudflare) FORCE_CLOUDFLARE=1 ;;
+    --cloudflare-tunnel|--force-cloudflare) USE_CLOUDFLARE_TUNNEL=1 ;;
     -h|--help) usage; exit 0 ;;
     *)
       echo "unknown argument: $arg" >&2
@@ -45,12 +45,13 @@ for arg in "$@"; do
   esac
 done
 
-if [[ "$FORCE_CLOUDFLARE" == "1" && "$MODE" != "global" ]]; then
-  echo "error: --force-cloudflare requires --global" >&2
+if [[ "$USE_CLOUDFLARE_TUNNEL" == "1" && "$MODE" != "global" ]]; then
+  echo "error: --cloudflare-tunnel requires --global" >&2
   usage >&2
   exit 1
 fi
-export ROHOMIEO_FORCE_CLOUDFLARE="$FORCE_CLOUDFLARE"
+export ROHOMIEO_FORCE_CLOUDFLARE="$USE_CLOUDFLARE_TUNNEL"
+export ROHOMIEO_USE_CLOUDFLARE_TUNNEL="$USE_CLOUDFLARE_TUNNEL"
 
 PLATFORM="$(rohomieo_detect_platform)"
 echo "==> platform: $PLATFORM · mode: $MODE"
@@ -214,22 +215,24 @@ else
   ensure_turn_creds
   if [[ -n "$PUBLIC_IP" ]]; then
     export ROHOMIEO_PUBLIC_IP="$PUBLIC_IP"
-    # Placeholder invite until UPnP succeeds or tunnel rewrites it.
     export ROHOMIEO_PUBLIC_URL="${SCHEME}://${PUBLIC_IP}:${PORT}"
     export ROHOMIEO_TURN_URL="turn:${PUBLIC_IP}:3478"
-    if [[ "$FORCE_CLOUDFLARE" == "1" ]]; then
-      NEED_TUNNELS=1
-      echo "==> global mode — forcing Cloudflare tunnel (public IP ${PUBLIC_IP})"
+    if [[ "$USE_CLOUDFLARE_TUNNEL" == "1" ]]; then
+      echo "==> global mode — public IP ${PUBLIC_IP} (Cloudflare tunnel enabled as fallback)"
     else
-      echo "==> global mode — public IP ${PUBLIC_IP} (UPnP, or Cloudflare tunnel if router blocks)"
+      echo "==> global mode — public IP ${PUBLIC_IP} (UPnP; pass --cloudflare-tunnel to opt into tunnel fallback)"
     fi
   else
+    if [[ "$USE_CLOUDFLARE_TUNNEL" != "1" ]]; then
+      echo "error: no public IP detected; rerun with --cloudflare-tunnel for tunnel fallback" >&2
+      exit 1
+    fi
     NEED_TUNNELS=1
     LAN_IP="$(upnp_local_ip)"
     LAN_IP="${LAN_IP:-127.0.0.1}"
     export ROHOMIEO_PUBLIC_URL="${SCHEME}://${LAN_IP}:${PORT}"
     export ROHOMIEO_TURN_URL="turn:127.0.0.1:3478"
-    echo "==> global mode — no public IP detected; will use Cloudflare tunnel (TURN needs public IP to work)"
+    echo "==> global mode — no public IP detected; using Cloudflare tunnel fallback (TURN needs public IP to work)"
   fi
 fi
 
@@ -329,13 +332,22 @@ if [[ "$PLATFORM" == "wsl" ]]; then
   if [[ "$MODE" == "global" ]]; then
     # Always run Windows UPnP prep on --global (saved task or one UAC).
     if ! rohomieo_try_upnp_global "${WIN_LAN:-}"; then
-      echo "==> router UPnP could not open ports — will use a Cloudflare tunnel after signaling is up"
-      NEED_TUNNELS=1
-    else
-      echo "==> UPnP OK — using public IP ${ROHOMIEO_PUBLIC_IP:-tunnel-fallback} for invite"
-      # If we have no public IP, still need tunnels even when local IGD mapped oddly.
-      if [[ -z "${ROHOMIEO_PUBLIC_IP:-}" ]]; then
+      if [[ "$USE_CLOUDFLARE_TUNNEL" == "1" ]]; then
+        echo "==> router UPnP could not open ports — using Cloudflare tunnel fallback after signaling is up"
         NEED_TUNNELS=1
+      else
+        echo "error: router UPnP could not open ports; rerun with --cloudflare-tunnel to opt into tunnel fallback" >&2
+        exit 1
+      fi
+    else
+      echo "==> UPnP OK — using public IP ${ROHOMIEO_PUBLIC_IP:-unknown} for invite"
+      if [[ -z "${ROHOMIEO_PUBLIC_IP:-}" ]]; then
+        if [[ "$USE_CLOUDFLARE_TUNNEL" == "1" ]]; then
+          NEED_TUNNELS=1
+        else
+          echo "error: no public IP detected after UPnP; rerun with --cloudflare-tunnel" >&2
+          exit 1
+        fi
       fi
     fi
 
@@ -412,12 +424,22 @@ PIDS+=($!)
 sleep 1
 if [[ "$MODE" == "global" ]]; then
   if ! rohomieo_try_upnp_global; then
-    echo "==> router UPnP could not open ports — will use a Cloudflare tunnel"
-    NEED_TUNNELS=1
+    if [[ "$USE_CLOUDFLARE_TUNNEL" == "1" ]]; then
+      echo "==> router UPnP could not open ports — using Cloudflare tunnel fallback"
+      NEED_TUNNELS=1
+    else
+      echo "error: router UPnP could not open ports; rerun with --cloudflare-tunnel to opt into tunnel fallback" >&2
+      exit 1
+    fi
   else
     echo "==> UPnP OK — using public IP ${ROHOMIEO_PUBLIC_IP:-} for invite"
     if [[ -z "${ROHOMIEO_PUBLIC_IP:-}" ]]; then
-      NEED_TUNNELS=1
+      if [[ "$USE_CLOUDFLARE_TUNNEL" == "1" ]]; then
+        NEED_TUNNELS=1
+      else
+        echo "error: no public IP detected after UPnP; rerun with --cloudflare-tunnel" >&2
+        exit 1
+      fi
     fi
   fi
   if ss -ulnp 2>/dev/null | grep -q ':3478'; then
