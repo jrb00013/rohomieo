@@ -51,10 +51,7 @@ fn bgra_to_rgb(
         .ok_or_else(|| anyhow!("RGB buffer size mismatch"))
 }
 
-fn fit_width(
-    img: ImageBuffer<Rgb<u8>, Vec<u8>>,
-    max_w: u32,
-) -> ImageBuffer<Rgb<u8>, Vec<u8>> {
+fn fit_width(img: ImageBuffer<Rgb<u8>, Vec<u8>>, max_w: u32) -> ImageBuffer<Rgb<u8>, Vec<u8>> {
     if img.width() <= max_w {
         return img;
     }
