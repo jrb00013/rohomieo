@@ -28,9 +28,8 @@ pub fn join_url(
 
     // Use ?query (not #hash). Phone camera / QR apps often drop the fragment,
     // which left the PWA with an empty session and looked "broken" after scan.
-    let mut u = Url::parse(&format!("{base}/")).unwrap_or_else(|_| {
-        Url::parse("https://127.0.0.1:8443/").expect("fallback")
-    });
+    let mut u = Url::parse(&format!("{base}/"))
+        .unwrap_or_else(|_| Url::parse("https://127.0.0.1:8443/").expect("fallback"));
     {
         let mut q = u.query_pairs_mut();
         q.append_pair("s", session_id)
@@ -50,7 +49,11 @@ pub fn join_url(
 
 fn invite_signaling_ws(host_signaling: &str, public_https_base: &str) -> String {
     if let Ok(pub_u) = Url::parse(public_https_base) {
-        let ws_scheme = if pub_u.scheme() == "http" { "ws" } else { "wss" };
+        let ws_scheme = if pub_u.scheme() == "http" {
+            "ws"
+        } else {
+            "wss"
+        };
         let host = pub_u.host_str().unwrap_or("127.0.0.1");
         let port = pub_u.port_or_known_default().unwrap_or(8443);
         return format!("{ws_scheme}://{host}:{port}/ws");
@@ -77,7 +80,10 @@ fn https_base_from_signaling(signaling_ws: &str) -> String {
 
 fn is_loopback_host(host: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "::1")
-        || host.parse::<IpAddr>().ok().is_some_and(|ip| ip.is_loopback())
+        || host
+            .parse::<IpAddr>()
+            .ok()
+            .is_some_and(|ip| ip.is_loopback())
 }
 
 /// Best-effort LAN IPv4 (UDP connect trick — no packets need to succeed).
@@ -129,10 +135,7 @@ mod tests {
             Some("https://192.168.1.10:8443"),
             None,
         );
-        assert_eq!(
-            u,
-            "https://192.168.1.10:8443/?s=abc-def&p=123456&auto=1"
-        );
+        assert_eq!(u, "https://192.168.1.10:8443/?s=abc-def&p=123456&auto=1");
     }
 
     #[test]
@@ -151,8 +154,14 @@ mod tests {
         let parsed = Url::parse(&u).unwrap();
         let q: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
         assert_eq!(q.get("s").map(String::as_str), Some("abc-def"));
-        assert_eq!(q.get("ws").map(String::as_str), Some("wss://203.0.113.9:8443/ws"));
-        assert_eq!(q.get("turn").map(String::as_str), Some("turn:203.0.113.9:3478"));
+        assert_eq!(
+            q.get("ws").map(String::as_str),
+            Some("wss://203.0.113.9:8443/ws")
+        );
+        assert_eq!(
+            q.get("turn").map(String::as_str),
+            Some("turn:203.0.113.9:3478")
+        );
         assert_eq!(q.get("turnu").map(String::as_str), Some("rhuser"));
         assert_eq!(q.get("turnp").map(String::as_str), Some("rhpass"));
     }
