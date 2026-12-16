@@ -22,6 +22,8 @@ use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::data_channel::data_channel_state::RTCDataChannelState;
 use webrtc::data_channel::RTCDataChannel;
+use webrtc::ice::mdns::MulticastDnsMode;
+use webrtc::ice::network_type::NetworkType;
 use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
 use webrtc::ice_transport::ice_candidate_type::RTCIceCandidateType;
 use webrtc::ice_transport::ice_server::RTCIceServer;
@@ -34,8 +36,6 @@ use webrtc::peer_connection::RTCPeerConnection;
 use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
 use webrtc::track::track_local::TrackLocal;
-use webrtc::ice::mdns::MulticastDnsMode;
-use webrtc::ice::network_type::NetworkType;
 
 pub struct WebRtcHost {
     pc: Arc<RTCPeerConnection>,
@@ -238,13 +238,7 @@ impl WebRtcHost {
                 let text = String::from_utf8_lossy(&msg.data);
                 match InputEvent::from_json(&text) {
                     Ok(evt) => {
-                        let check_focus = matches!(
-                            evt,
-                            InputEvent::Pointer {
-                                action: 1 | 2,
-                                ..
-                            }
-                        );
+                        let check_focus = matches!(evt, InputEvent::Pointer { action: 1 | 2, .. });
                         {
                             let mut guard = input_for_dc.lock().await;
                             if let Some(inj) = guard.as_mut() {
