@@ -24,7 +24,7 @@ Shell scripts (`setup-*.sh`) complement **`scripts/setup-windows.ps1`** — Wind
 
 | Platform | Start |
 |----------|-------|
-| **Internet (`--global`)** | `./scripts/run.sh --global` |
+| **Internet (`--global`)** | `./scripts/run.sh --global` (add `--force-cloudflare` to skip UPnP) |
 | **LAN only** | `./scripts/run.sh` or `./scripts/run.sh --local` |
 | WSL + Windows desktop | `./setup.sh --start` |
 | Linux | `./scripts/start-linux.sh` |
@@ -35,7 +35,7 @@ Shell scripts (`setup-*.sh`) complement **`scripts/setup-windows.ps1`** — Wind
 # Same Wi‑Fi (default)
 ./scripts/run.sh --local
 
-# Reachable from the internet (UPnP, or auto tunnels if UPnP fails) — like couchlink --online
+# Reachable from the internet (UPnP, or a Cloudflare tunnel if UPnP fails)
 ./scripts/run.sh --global
 # prints the web-UI join URL + QR in this terminal:
 #   https://YOUR_PUBLIC_IP:8443/?s=…&p=…&auto=1&turn=…
@@ -58,7 +58,7 @@ Open **https://127.0.0.1:8443** (or scan the **QR code** in the host window — 
 
 [infra/wireguard/README.md](infra/wireguard/README.md)
 
-Prefer **`./scripts/run.sh --global`** when you want the phone on cellular / another network without a VPN. It tries UPnP; if that fails it opens outbound tunnels so you don’t need router port-forwards.
+Prefer **`./scripts/run.sh --global`** when you want the phone on cellular / another network without a VPN. It tries UPnP; if that fails it opens an outbound Cloudflare HTTPS tunnel so you don’t need router port-forwards. Add `--force-cloudflare` to skip UPnP and always use the tunnel.
 
 ## iOS app
 

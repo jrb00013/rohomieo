@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# When router UPnP cannot open ports, expose Rohomieo via outbound tunnels:
-#   cloudflared  -> HTTPS/WSS web UI + signaling (*.trycloudflare.com)
-#   bore         -> TCP TURN on bore.pub:<port>
+# When router UPnP cannot open ports, expose Rohomieo web UI + signaling via
+# a Cloudflare quick tunnel (*.trycloudflare.com). TURN stays on the real
+# public IP (never tunneled over TCP).
 #
-# Writes: var/run/tunnels.env  (ROHOMIEO_PUBLIC_URL, ROHOMIEO_TURN_URL, PIDs)
+# Writes: var/run/tunnels.env  (ROHOMIEO_PUBLIC_URL, CLOUDFLARED_PID)
 # Prints the same on stdout as KEY=value lines for eval.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,7 +16,6 @@ if [[ -z "$ORIGIN" ]]; then
 fi
 
 CF="$("$ROOT/scripts/ensure-cloudflared.sh")"
-BORE="$("$ROOT/scripts/ensure-bore.sh")"
 
 # Stop prior tunnel helpers from earlier --global runs.
 if [[ -f "$ROOT/var/run/tunnels.env" ]]; then
@@ -28,10 +27,9 @@ if [[ -f "$ROOT/var/run/tunnels.env" ]]; then
 fi
 
 CF_LOG="$ROOT/var/log/cloudflared.log"
-BORE_LOG="$ROOT/var/log/bore.log"
-rm -f "$CF_LOG" "$BORE_LOG"
+rm -f "$CF_LOG"
 
-echo "==> UPnP unavailable — starting outbound tunnels (no router ports needed)" >&2
+echo "==> UPnP unavailable — starting Cloudflare tunnel (no router ports needed)" >&2
 
 # cloudflared quick tunnel → origin (self-signed OK)
 nohup "$CF" tunnel --no-autoupdate --url "$ORIGIN" --no-tls-verify \
@@ -60,45 +58,13 @@ if [[ -z "$PUBLIC_URL" ]]; then
 fi
 echo "==> web/signaling tunnel: $PUBLIC_URL" >&2
 
-# bore TCP tunnel for TURN (:3478)
-nohup "$BORE" local 3478 --to bore.pub >"$BORE_LOG" 2>&1 &
-BORE_PID=$!
-
-TURN_PORT=""
-for _ in $(seq 1 40); do
-  if ! kill -0 "$BORE_PID" 2>/dev/null; then
-    echo "bore exited early — see var/log/bore.log" >&2
-    cat "$BORE_LOG" >&2 || true
-    kill "$CF_PID" 2>/dev/null || true
-    exit 1
-  fi
-  # listening at bore.pub:XXXXX
-  TURN_PORT="$(grep -oE 'bore\.pub:[0-9]+' "$BORE_LOG" 2>/dev/null | head -1 | cut -d: -f2 || true)"
-  if [[ -n "$TURN_PORT" ]]; then
-    break
-  fi
-  sleep 0.5
-done
-if [[ -z "$TURN_PORT" ]]; then
-  echo "bore did not assign a public port — see var/log/bore.log" >&2
-  cat "$BORE_LOG" >&2 || true
-  kill "$CF_PID" "$BORE_PID" 2>/dev/null || true
-  exit 1
-fi
-TURN_URL="turn:bore.pub:${TURN_PORT}"
-echo "==> TURN TCP tunnel: $TURN_URL (WebRTC will use transport=tcp)" >&2
-
 cat >"$ROOT/var/run/tunnels.env" <<EOF
 ROHOMIEO_PUBLIC_URL=$PUBLIC_URL
-ROHOMIEO_TURN_URL=$TURN_URL
 ROHOMIEO_REACHABILITY=tunnel
 CLOUDFLARED_PID=$CF_PID
-BORE_PID=$BORE_PID
 EOF
 
 # Also emit for callers that `eval` / source
 echo "ROHOMIEO_PUBLIC_URL=$PUBLIC_URL"
-echo "ROHOMIEO_TURN_URL=$TURN_URL"
 echo "ROHOMIEO_REACHABILITY=tunnel"
 echo "CLOUDFLARED_PID=$CF_PID"
-echo "BORE_PID=$BORE_PID"
